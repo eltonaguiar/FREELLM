@@ -1,0 +1,26 @@
+[Unit]
+Description=FreeLLM LiteLLM proxy (port 4000)
+Documentation=https://github.com/eltonaguiar/FREELLM
+After=network-online.target
+Wants=network-online.target
+# Keep retrying forever instead of giving up after the default burst limit.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/freellm
+Environment=ALLOW_PAID_SPILLOVER=0
+Environment=LITELLM_VERSION=1.86.0
+Environment=PYTHONUNBUFFERED=1
+# Regenerate the merged runtime config (free gateway models), then render the key env file
+# from ~/dbpasses.txt using the launcher's own parse_key mapping.
+ExecStartPre=/bin/bash -c '%h/freellm/.venv/bin/python %h/freellm/tools/litellm_dynamic_models.py --base %h/freellm/litellm_config.yaml --out %h/freellm/litellm_config.runtime.yaml --providers kilo,opencode,gemini,pins,openrouter'
+ExecStartPre=/bin/bash -c '%h/freellm/.venv/bin/python %h/freellm/tools/export_env.py --config %h/freellm/litellm_config.runtime.yaml --out %h/.config/freellm/proxy.env'
+ExecStart=/bin/bash -c 'set -a; . %h/.config/freellm/proxy.env; set +a; exec %h/freellm/.venv/bin/litellm --config %h/freellm/litellm_config.runtime.yaml --port 4000'
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+KillMode=mixed
+
+[Install]
+WantedBy=default.target

@@ -86,3 +86,21 @@ both verified 200-with-content.
 `tests/` could not be run: this environment has no `pytest` (neither the project venv nor system
 python), and installing it would modify a shared venv. Run `python -m pytest tests -q` where pytest is
 available before relying on the launcher changes.
+
+## 10. Running under systemd (self-healing)
+
+`deploy/freellm-proxy.service` is a **user** unit; `deploy/install_systemd.sh` installs it,
+frees port 4000, enables it and waits for liveliness.
+
+- `ExecStartPre` #1 regenerates `litellm_config.runtime.yaml` (free-gateway merge), #2 renders
+  `~/.config/freellm/proxy.env` (0600) from `~/dbpasses.txt` via `tools/export_env.py`, which
+  reuses the launcher's own `parse_key` mapping — keys stay out of the repo and out of the unit.
+- `ExecStart` sources that env file and `exec`s `.venv/bin/litellm --config …runtime.yaml --port 4000`.
+- `Restart=always`, `RestartSec=5`, `StartLimitIntervalSec=0`, so a crash or a `kill -9` is
+  recovered automatically; `loginctl enable-linger` keeps it alive without a login session.
+
+Verified: `kill -9` on the MainPID → systemd restarted it (NRestarts incremented), liveliness 200
+and `free-mode` 200 once the ~90 s cold start finished.
+
+Manage with `systemctl --user status|restart|stop freellm-proxy`; logs via
+`journalctl --user -u freellm-proxy -f`.
