@@ -122,7 +122,7 @@ cd "$(dirname "$0")/.."
 
 KEYS_FILE="${KEYS_FILE:-$HOME/dbpasses.txt}"
 CONFIG="${CONFIG:-litellm_config.yaml}"
-ALLOW_PAID_SPILLOVER="${ALLOW_PAID_SPILLOVER:-1}"
+ALLOW_PAID_SPILLOVER="${ALLOW_PAID_SPILLOVER:-0}"   # free-first: free pools never fall through to paid
 PORT="${PORT:-4000}"
 BG=0
 FREE_TIER_HYGIENE="${FREE_TIER_HYGIENE:-0}"
@@ -164,12 +164,16 @@ import sys
 import urllib.request
 
 port = sys.argv[1]
-url = f"http://127.0.0.1:{port}/health"
-try:
-    with urllib.request.urlopen(url, timeout=1.5) as resp:
-        ok = (resp.getcode() == 200)
-except Exception:
-    ok = False
+urls = [f"http://127.0.0.1:{port}/health/liveliness", f"http://127.0.0.1:{port}/health"]
+ok = False
+for url in urls:
+    try:
+        with urllib.request.urlopen(url, timeout=2.5) as resp:
+            if resp.getcode() == 200:
+                ok = True
+                break
+    except Exception:
+        continue
 raise SystemExit(0 if ok else 1)
 PY
 }
@@ -223,7 +227,7 @@ ensure_litellm_runtime
 # ---------------------------------------------------------------------------
 ACTIVE_CONFIG="$CONFIG"
 if [[ "$ALLOW_PAID_SPILLOVER" == "0" ]]; then
-  ACTIVE_CONFIG="/tmp/litellm_config.nospillover.${PORT}.$$.yaml"
+  ACTIVE_CONFIG="$(pwd)/litellm_config.nospillover.generated.yaml"   # beside the config: a /tmp copy breaks tools.litellm_smart_cooldown imports
   cp "$CONFIG" "$ACTIVE_CONFIG"
 
   python3 - "$ACTIVE_CONFIG" << 'PY'
@@ -276,7 +280,11 @@ parse_key() {
   #   - NOT a URL (skips https://hypereal.cloud/-style annotation lines)
   val="$(awk -v lbl="$label" '
     { line=$0; gsub(/^[ \t]+|[ \t]+$/, "", line) }
-    line == lbl { found=1; next }
+    # Labels can carry a trailing annotation (e.g. "BLUESMIND API KEY, BLUEMINDS-BETA",
+    # or "ANYAPI(https://api.anyapi.ai/v1)"), and exact equality then never matches — the
+    # key was silently never exported and every deployment for that provider answered 401.
+    # Match on "line starts with the label" instead.
+    index(line, lbl) == 1 { found=1; next }
     found && NF > 0 {
       if (line ~ /^[A-Z][A-Z0-9_]*$/) next
       if (line ~ /:$/) next
@@ -286,6 +294,12 @@ parse_key() {
     }
   ' "$KEYS_FILE")"
   if [[ -n "$val" ]]; then
+    # dbpasses values often carry a trailing annotation, e.g.
+    #   sk-abc...            # free tier 20 rpm
+    # Exporting that verbatim puts spaces and prose inside the key, so every request
+    # built from it is rejected. Strip the comment and trim both ends.
+    val="${val%%[[:space:]]#*}"
+    val="$(printf '%s' "$val" | sed -E 's/[[:space:]]+$//; s/^[[:space:]]+//')"
     export "$env=$val"
   fi
 }
@@ -324,7 +338,11 @@ parse_key "HUGGING_FACE_TOKEN ALT(TRIED FINE GRAIN AND SETTING BUNCH OF CHECKBOX
 parse_key "HUGGINF_FACE TOKEN ALT2(READ):"                                           HF_API_TOKEN_READ
 
 # --- New providers (file uses no-colon header style here) ---
-parse_key "OPEN ROUTER API KEY"                                                      OPENROUTER_API_KEY
+# OpenRouter ships two keys under one brand label: the paid one carries a $ cap, the FREE one a
+# $0 limit that may only reach :free models. Prefix matching would bind both to the first label.
+parse_key "OPEN ROUTER API KEY (OPENROUTER)-->FREE KEY"                                OPENROUTER_API_KEY
+parse_key "OPEN ROUTER API KEY (OPENROUTER)-->PAID KEY"                                OPENROUTER_PAID_API_KEY
+parse_key "OPEN ROUTER API KEY"                                                        OPENROUTER_API_KEY   # legacy single-label layout
 parse_key "OFOX_API_KEY"                                                             OFOX_AI_KEY
 parse_key "GROK:"                                                                    XAI_API_KEY      # = GROK NEW (first under GROK:)
 parse_key "GROK NEW2:"                                                               XAI_API_KEY_ALT  # second xAI key
@@ -358,6 +376,10 @@ parse_key "OPENCODE_OPENAI_KEY_NOV112026"                                       
 # either account is funded or the free gate lifts.
 parse_key "OPENCODE_API_KEY_ALT"                                                     OPENCODE_API_KEY_ALT
 parse_key "BLUESMIND API KEY"                                                        BLUESMIND_API_KEY
+parse_key "MEGANOVA_API_KEY"                                                         MEGANOVA_API_KEY
+parse_key "ANYAPI"                                                                   ANYAPI_API_KEY
+parse_key "MISTRAL API KEY NEW"                                                      MISTRAL_API_KEY_NEW
+parse_key "SCALEWAY"                                                                 SCALEWAY_API_KEY
 parse_key "DEEPINFRA API KEY_BEST:"                                                   DEEPINFRA_API_KEY_BEST
 parse_key "KIMI AI API KEY part of PROJECT:"                                          KIMI_PLATFORM_API_KEY
 parse_key "OLLAMA_ALT"                                                                OLLAMA_CLOUD_TOKEN
