@@ -120,6 +120,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+# tools/litellm_free_tier_router.py subclasses litellm.Router, and litellm >= 1.111 raises
+# "Router cannot be subclassed" at import time — pin the last version that still allows it.
+LITELLM_VERSION="${LITELLM_VERSION:-1.86.0}"
 KEYS_FILE="${KEYS_FILE:-$HOME/dbpasses.txt}"
 CONFIG="${CONFIG:-litellm_config.yaml}"
 ALLOW_PAID_SPILLOVER="${ALLOW_PAID_SPILLOVER:-0}"   # free-first: free pools never fall through to paid
@@ -205,9 +208,9 @@ ensure_litellm_runtime() {
     python3 -m venv .venv
   fi
 
-  echo "[litellm-proxy] installing litellm[proxy] into .venv (first run may take ~1-2 min)"
+  echo "[litellm-proxy] installing litellm[proxy]==${LITELLM_VERSION} into .venv (first run may take ~1-2 min)"
   .venv/bin/python -m pip install --upgrade pip >/dev/null
-  .venv/bin/python -m pip install "litellm[proxy]"
+  .venv/bin/python -m pip install "litellm[proxy]==${LITELLM_VERSION}"
 
   if [[ ! -x .venv/bin/litellm ]]; then
     echo "ERROR: bootstrap finished but .venv/bin/litellm still missing." >&2
@@ -360,6 +363,9 @@ parse_key "QWEN_API_KEY_PRO"                                                    
 parse_key "CHUTES"                                                                   CHUTES_API_KEY
 parse_key "LLM7_API_KEY_FREE"                                                        LLM7_API_KEY
 parse_key "INCEPTION_AI_KEY"                                                         INCEPTION_API_KEY
+# dbpasses labels this "SUBQ Token ($5 free credit+$20 more added )" — dollar signs and
+# parens included — so the label must be quoted exactly; prefix matching handles the tail.
+parse_key "SUBQ Token"                                                                SUBQ_API_KEY
 parse_key "NOVITA API KEY:"                                                         NOVITA_API_KEY
 parse_key "CURSOR_API_KEY"                                                           CURSOR_API_KEY
 parse_key "KILOCODE_API_KEY"                                                         KILOCODE_API_KEY

@@ -4,3 +4,5 @@ __pycache__/
 *.pyc
 dbpasses.txt
 .env
+litellm_config.nospillover.generated.yaml
+.venv/
