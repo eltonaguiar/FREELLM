@@ -362,7 +362,6 @@ parse_key "OPENAI_KEY"                                                          
 parse_key "QWEN_API_KEY_PRO"                                                         QWEN_API_KEY
 parse_key "CHUTES"                                                                   CHUTES_API_KEY
 parse_key "LLM7_API_KEY_FREE"                                                        LLM7_API_KEY
-parse_key "INCEPTION_AI_KEY"                                                         INCEPTION_API_KEY
 # dbpasses labels this "SUBQ Token ($5 free credit+$20 more added )" — dollar signs and
 # parens included — so the label must be quoted exactly; prefix matching handles the tail.
 parse_key "SUBQ Token"                                                                SUBQ_API_KEY
@@ -502,7 +501,7 @@ for v in NVIDIA_API_KEY NVIDIA_API_KEY_ALT GROQ_API_KEY GEMINI_API_KEY GEMINI_AP
          CF_ACCOUNT_ID CF_API_TOKEN OPENROUTER_API_KEY OFOX_AI_KEY XAI_API_KEY \
          OLLAMA_CLOUD_KEY ANTHROPIC_API_KEY ANTHROPIC_API_KEY_ALT DEEPSEEK_API_KEY \
          MOONSHOT_API_KEY MOONSHOT_API_KEY_ALT OPENAI_API_KEY QWEN_API_KEY CHUTES_API_KEY LLM7_API_KEY \
-         INCEPTION_API_KEY NOVITA_API_KEY CURSOR_API_KEY KILOCODE_API_KEY OPENCODE_API_KEY \
+         NOVITA_API_KEY CURSOR_API_KEY KILOCODE_API_KEY OPENCODE_API_KEY \
          BLUESMIND_API_KEY XAI_API_KEY_ALT GROQ_API_KEY_ALT \
          DEEPINFRA_API_KEY_BEST KIMI_PLATFORM_API_KEY OLLAMA_CLOUD_TOKEN; do
   total=$((total+1))
