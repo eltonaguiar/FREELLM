@@ -18,19 +18,117 @@
 #   bash tools/start_litellm_proxy.sh --port 5000          # alt port
 #   ALLOW_PAID_SPILLOVER=0 bash tools/start_litellm_proxy.sh -b
 #   PROXY_LOG=/tmp/litellm.log bash tools/start_litellm_proxy.sh -b
+#   bash tools/start_litellm_proxy.sh --free-tier-hygiene  # EXPERIMENTAL opt-in
+#   LITELLM_FREE_TIER_HYGIENE=1 bash tools/start_litellm_proxy.sh
 #
 # Stop a backgrounded proxy: kill the PID printed at launch, or:
 #   pkill -f 'litellm.*litellm_config'
+
+# ---------------------------------------------------------------
+# learn_more — ELI5 explainer + interactive mini-menu. Invoked by
+#   bash tools/start_litellm_proxy.sh --learn-more
+#   bash tools/start_litellm_proxy.sh --menu
+# ---------------------------------------------------------------
+learn_more() {
+  clear 2>/dev/null || true
+  cat <<'EOF'
+============================================================
+ FREELLM proxy at http://localhost:4000/v1 — what is this?
+============================================================
+
+ELI5
+-----
+Think of this as a "phone operator" for AI. You (or your code) call
+ONE number — http://localhost:4000/v1 — and the operator secretly
+forwards your call to whichever free AI provider has time right now.
+If the first provider is busy, it automatically tries the next one, so
+you keep getting an answer without having to know which company you
+are actually talking to.
+
+Why it exists
+-------------
+- Free AI providers each have small daily limits (e.g. 1,000 requests
+  a day, or 20 requests a minute).
+- One provider alone goes quiet quickly. Rotating across many keeps the
+  pool always-available.
+- Your code only ever talks to ONE fixed address; the proxy does the
+  switching behind the scenes.
+
+The three modes
+---------------
+  free-mode        -> free providers only (default money spent)
+  free-mode-fast   -> fastest free providers, with tool calling
+  free-mode-large  -> big-context free providers (e.g. 1M tokens)
+  paid-mode        -> premium providers (costs money per token)
+
+  You can also use "hybrid-model" — an alias for a sensible mix.
+
+Quick start (all of these point at the SAME :4000 endpoint)
+-----------------------------------------------------------
+  # 1. Start (foreground):
+  bash tools/start_litellm_proxy.sh
+
+  # 2. Start in background (keeps running after you close the terminal):
+  bash tools/start_litellm_proxy.sh --background
+
+  # 3. Test:
+  curl -s http://localhost:4000/v1/chat/completions \
+    -H "Authorization: Bearer anything" \
+    -H "Content-Type: application/json" \
+    -d '{"model":"free-mode","messages":[{"role":"user","content":"1+1?"}],"max_tokens":50}'
+
+  # 4. Check health:
+  curl -s http://localhost:4000/health/readiness
+
+  # 5. Stop a backgrounded proxy:
+  pkill -f 'litellm.*litellm_config'
+
+Useful flags
+------------
+  --background / -b     background + log file
+  --port 5000           different port (default 4000)
+  --config path.yaml     different config
+  --keys-file path       different keys file (default ~/dbpasses.txt)
+  --free-tier-hygiene    enable experimental free-tier hygiene (default OFF)
+  ALLOW_PAID_SPILLOVER=0   forbid free->paid fallback (strict free mode)
+  LITELLM_FREE_TIER_HYGIENE=1   same as --free-tier-hygiene
+EOF
+  echo
+  echo "What would you like to do?"
+  echo "  1) Start proxy (foreground)"
+  echo "  2) Start proxy (background)"
+  echo "  3) Test the endpoint"
+  echo "  4) Check health"
+  echo "  5) Show this help again"
+  echo "  q) Quit"
+  read -r -p "Choice: " _learn_choice
+  case "$_learn_choice" in
+    1) exec bash "$0" ;;
+    2) exec bash "$0" --background ;;
+    3) exec curl -s http://localhost:4000/v1/chat/completions \
+           -H "Authorization: Bearer anything" \
+           -H "Content-Type: application/json" \
+           -d '{"model":"free-mode","messages":[{"role":"user","content":"1+1?"}],"max_tokens":50}' ;;
+    4) exec curl -s http://localhost:4000/health/readiness ;;
+    5) learn_more ;;
+    q|Q|quit|"") echo "Bye."; exit 0 ;;
+    *) echo "Unknown choice."; learn_more ;;
+  esac
+}
 
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+# tools/litellm_free_tier_router.py subclasses litellm.Router, and litellm >= 1.111 raises
+# "Router cannot be subclassed" at import time — pin the last version that still allows it.
+LITELLM_VERSION="${LITELLM_VERSION:-1.86.0}"
 KEYS_FILE="${KEYS_FILE:-$HOME/dbpasses.txt}"
 CONFIG="${CONFIG:-litellm_config.yaml}"
-ALLOW_PAID_SPILLOVER="${ALLOW_PAID_SPILLOVER:-1}"
+ALLOW_PAID_SPILLOVER="${ALLOW_PAID_SPILLOVER:-0}"   # free-first: free pools never fall through to paid
 PORT="${PORT:-4000}"
 BG=0
+FREE_TIER_HYGIENE="${FREE_TIER_HYGIENE:-0}"
 LOG="${PROXY_LOG:-/tmp/litellm_proxy.log}"
 
 while [[ $# -gt 0 ]]; do
@@ -39,6 +137,10 @@ while [[ $# -gt 0 ]]; do
     --port)          PORT="$2"; shift 2 ;;
     --config)        CONFIG="$2"; shift 2 ;;
     --keys-file)     KEYS_FILE="$2"; shift 2 ;;
+    --free-tier-hygiene) FREE_TIER_HYGIENE=1; shift ;;
+    --learn-more|--menu|-m)
+      learn_more
+      exit 0 ;;
     -h|--help)
       sed -n '2,25p' "$0"
       exit 0 ;;
@@ -65,12 +167,16 @@ import sys
 import urllib.request
 
 port = sys.argv[1]
-url = f"http://127.0.0.1:{port}/health"
-try:
-    with urllib.request.urlopen(url, timeout=1.5) as resp:
-        ok = (resp.getcode() == 200)
-except Exception:
-    ok = False
+urls = [f"http://127.0.0.1:{port}/health/liveliness", f"http://127.0.0.1:{port}/health"]
+ok = False
+for url in urls:
+    try:
+        with urllib.request.urlopen(url, timeout=2.5) as resp:
+            if resp.getcode() == 200:
+                ok = True
+                break
+    except Exception:
+        continue
 raise SystemExit(0 if ok else 1)
 PY
 }
@@ -102,9 +208,9 @@ ensure_litellm_runtime() {
     python3 -m venv .venv
   fi
 
-  echo "[litellm-proxy] installing litellm[proxy] into .venv (first run may take ~1-2 min)"
+  echo "[litellm-proxy] installing litellm[proxy]==${LITELLM_VERSION} into .venv (first run may take ~1-2 min)"
   .venv/bin/python -m pip install --upgrade pip >/dev/null
-  .venv/bin/python -m pip install "litellm[proxy]"
+  .venv/bin/python -m pip install "litellm[proxy]==${LITELLM_VERSION}"
 
   if [[ ! -x .venv/bin/litellm ]]; then
     echo "ERROR: bootstrap finished but .venv/bin/litellm still missing." >&2
@@ -124,7 +230,7 @@ ensure_litellm_runtime
 # ---------------------------------------------------------------------------
 ACTIVE_CONFIG="$CONFIG"
 if [[ "$ALLOW_PAID_SPILLOVER" == "0" ]]; then
-  ACTIVE_CONFIG="/tmp/litellm_config.nospillover.${PORT}.$$.yaml"
+  ACTIVE_CONFIG="$(pwd)/litellm_config.nospillover.generated.yaml"   # beside the config: a /tmp copy breaks tools.litellm_smart_cooldown imports
   cp "$CONFIG" "$ACTIVE_CONFIG"
 
   python3 - "$ACTIVE_CONFIG" << 'PY'
@@ -177,7 +283,11 @@ parse_key() {
   #   - NOT a URL (skips https://hypereal.cloud/-style annotation lines)
   val="$(awk -v lbl="$label" '
     { line=$0; gsub(/^[ \t]+|[ \t]+$/, "", line) }
-    line == lbl { found=1; next }
+    # Labels can carry a trailing annotation (e.g. "BLUESMIND API KEY, BLUEMINDS-BETA",
+    # or "ANYAPI(https://api.anyapi.ai/v1)"), and exact equality then never matches — the
+    # key was silently never exported and every deployment for that provider answered 401.
+    # Match on "line starts with the label" instead.
+    index(line, lbl) == 1 { found=1; next }
     found && NF > 0 {
       if (line ~ /^[A-Z][A-Z0-9_]*$/) next
       if (line ~ /:$/) next
@@ -187,6 +297,12 @@ parse_key() {
     }
   ' "$KEYS_FILE")"
   if [[ -n "$val" ]]; then
+    # dbpasses values often carry a trailing annotation, e.g.
+    #   sk-abc...            # free tier 20 rpm
+    # Exporting that verbatim puts spaces and prose inside the key, so every request
+    # built from it is rejected. Strip the comment and trim both ends.
+    val="${val%%[[:space:]]#*}"
+    val="$(printf '%s' "$val" | sed -E 's/[[:space:]]+$//; s/^[[:space:]]+//')"
     export "$env=$val"
   fi
 }
@@ -225,7 +341,11 @@ parse_key "HUGGING_FACE_TOKEN ALT(TRIED FINE GRAIN AND SETTING BUNCH OF CHECKBOX
 parse_key "HUGGINF_FACE TOKEN ALT2(READ):"                                           HF_API_TOKEN_READ
 
 # --- New providers (file uses no-colon header style here) ---
-parse_key "OPEN ROUTER API KEY"                                                      OPENROUTER_API_KEY
+# OpenRouter ships two keys under one brand label: the paid one carries a $ cap, the FREE one a
+# $0 limit that may only reach :free models. Prefix matching would bind both to the first label.
+parse_key "OPEN ROUTER API KEY (OPENROUTER)-->FREE KEY"                                OPENROUTER_API_KEY
+parse_key "OPEN ROUTER API KEY (OPENROUTER)-->PAID KEY"                                OPENROUTER_PAID_API_KEY
+parse_key "OPEN ROUTER API KEY"                                                        OPENROUTER_API_KEY   # legacy single-label layout
 parse_key "OFOX_API_KEY"                                                             OFOX_AI_KEY
 parse_key "GROK:"                                                                    XAI_API_KEY      # = GROK NEW (first under GROK:)
 parse_key "GROK NEW2:"                                                               XAI_API_KEY_ALT  # second xAI key
@@ -242,6 +362,9 @@ parse_key "OPENAI_KEY"                                                          
 parse_key "QWEN_API_KEY_PRO"                                                         QWEN_API_KEY
 parse_key "CHUTES"                                                                   CHUTES_API_KEY
 parse_key "LLM7_API_KEY_FREE"                                                        LLM7_API_KEY
+# dbpasses labels this "SUBQ Token ($5 free credit+$20 more added )" — dollar signs and
+# parens included — so the label must be quoted exactly; prefix matching handles the tail.
+parse_key "SUBQ Token"                                                                SUBQ_API_KEY
 parse_key "NOVITA API KEY:"                                                         NOVITA_API_KEY
 parse_key "CURSOR_API_KEY"                                                           CURSOR_API_KEY
 parse_key "KILOCODE_API_KEY"                                                         KILOCODE_API_KEY
@@ -258,6 +381,10 @@ parse_key "OPENCODE_OPENAI_KEY_NOV112026"                                       
 # either account is funded or the free gate lifts.
 parse_key "OPENCODE_API_KEY_ALT"                                                     OPENCODE_API_KEY_ALT
 parse_key "BLUESMIND API KEY"                                                        BLUESMIND_API_KEY
+parse_key "MEGANOVA_API_KEY"                                                         MEGANOVA_API_KEY
+parse_key "ANYAPI"                                                                   ANYAPI_API_KEY
+parse_key "MISTRAL API KEY NEW"                                                      MISTRAL_API_KEY_NEW
+parse_key "SCALEWAY"                                                                 SCALEWAY_API_KEY
 parse_key "DEEPINFRA API KEY_BEST:"                                                   DEEPINFRA_API_KEY_BEST
 parse_key "KIMI AI API KEY part of PROJECT:"                                          KIMI_PLATFORM_API_KEY
 parse_key "OLLAMA_ALT"                                                                OLLAMA_CLOUD_TOKEN
@@ -336,6 +463,31 @@ if [[ "${LITELLM_DYNAMIC_MODELS:-1}" == "1" ]]; then
   else
     echo "[litellm-proxy] dynamic models: skipped (kept static config) — log: $DYNAMIC_LOG"
   fi
+fi
+
+# ---------------------------------------------------------------------------
+# Free-tier hygiene (EXPERIMENTAL, OPT-IN, DEFAULT OFF)
+#   --free-tier-hygiene | LITELLM_FREE_TIER_HYGIENE=1|true|yes|on  enable
+#
+# LiteLLM's proxy builds its router internally via litellm.Router.from_config
+# and has no `custom_router` config hook in the pinned version. When enabled we
+# drop a sitecustomize.py onto PYTHONPATH (tools/free_tier_bootstrap) that swaps
+# litellm.Router for our FreeTierRouter subclass at interpreter startup. When the
+# flag is off (default) that directory is never on the path, nothing is patched,
+# and routing is identical to stock — no model_list entry is ever changed.
+# ---------------------------------------------------------------------------
+if [[ "${LITELLM_FREE_TIER_HYGIENE:-0}" == "1" || \
+      "${LITELLM_FREE_TIER_HYGIENE:-0}" == "true" || \
+      "${LITELLM_FREE_TIER_HYGIENE:-0}" == "yes" || \
+      "${LITELLM_FREE_TIER_HYGIENE:-0}" == "on" ]]; then
+  FREE_TIER_HYGIENE=1
+fi
+if [[ "$FREE_TIER_HYGIENE" == "1" ]]; then
+  export LITELLM_FREE_TIER_HYGIENE=1
+  export PYTHONPATH="$PWD/tools/free_tier_bootstrap${PYTHONPATH:+:$PYTHONPATH}"
+  echo "[litellm-proxy] free-tier hygiene: ENABLED (experimental; FreeTierRouter)"
+else
+  echo "[litellm-proxy] free-tier hygiene: OFF (default; stock router)"
 fi
 
 # Pre-flight: which keys did we successfully load?
